@@ -27,6 +27,17 @@ markov:
   # react_threshold (0..1) and a random draw passes react_chance.
   react_chance: 0.1              # (room)
   react_threshold: 0.35          # (room)
+  # Timed posting: instead of reply_chance, the bot says something every
+  # post_interval seconds (0 = off), taking its topic from the room's last few
+  # messages; a round is skipped when nobody has spoken since the bot's last
+  # message. Each wait is shifted by up to post_jitter seconds either way
+  # (default: a fifth of post_interval). Mentions, replies and keywords still
+  # trigger answers as usual.
+  post_interval: 0               # (room)
+  # post_jitter: 600             # (room)
+  # false = answer mentions and replies with a regular message instead of a
+  # Matrix reply.
+  reply: true                    # (room)
 
 # Only these rooms are joined, learned from and answered in. Each room has its
 # own chain: text never moves from one room to another.
@@ -39,5 +50,8 @@ rooms:
     keywords: ["markov", "bot"]
     react_chance: 0.2
     learn: true                  # false = only talk from the seed file, learn neither messages nor reactions
+  - id: "!chatty:example.org"
+    post_interval: 3600          # talk about once an hour (± 12 minutes) instead of by chance
+    reply: false                 # never use Matrix replies here
   - id: "!lurk:example.org"
     respond: false               # learn-only: never send messages or reactions here

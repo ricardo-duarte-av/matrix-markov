@@ -22,6 +22,10 @@ import (
 // used to fill in mention placeholders.
 const maxRecentSenders = 50
 
+// contextSize is how many recent messages of a room give a timed post its
+// topic.
+const contextSize = 5
+
 // NameFunc returns the display name of a user who is currently joined to a
 // room, or "" if they aren't (or can't be resolved).
 type NameFunc func(ctx context.Context, roomID id.RoomID, userID id.UserID) string
@@ -44,6 +48,11 @@ type roomBrain struct {
 	chain   *markov.Chain
 	reactor *react.Reactor
 	senders []id.UserID // most recent first
+	recent  []string    // last contextSize message bodies, oldest first
+	// heard is set when someone speaks and cleared when the bot does, so
+	// timed posts are skipped while nobody has spoken since the bot's last
+	// message. It starts false: after a restart someone must speak first.
+	heard bool
 }
 
 // NewBrain builds the models of every allowed room from its seed file and
@@ -69,10 +78,12 @@ func (b *Brain) rebuild(ctx context.Context, roomID id.RoomID, rb *roomBrain) er
 			return fmt.Errorf("room %s: %w", roomID, err)
 		}
 	}
+	var lastMsgs []string
 	_, err := b.store.ForEach(ctx, roomID.String(), func(body string) {
 		if len(markov.Tokenize(body)) >= s.MinLearnWords {
 			chain.Add(body)
 		}
+		lastMsgs = pushRecent(lastMsgs, body)
 	})
 	if err != nil {
 		return fmt.Errorf("room %s: load messages: %w", roomID, err)
@@ -94,7 +105,7 @@ func (b *Brain) rebuild(ctx context.Context, roomID id.RoomID, rb *roomBrain) er
 	}
 
 	rb.mu.Lock()
-	rb.chain, rb.reactor, rb.senders = chain, reactor, senders
+	rb.chain, rb.reactor, rb.senders, rb.recent = chain, reactor, senders, lastMsgs
 	rb.mu.Unlock()
 	return nil
 }
@@ -119,6 +130,64 @@ func (rb *roomBrain) recentSenders() []id.UserID {
 	rb.mu.RLock()
 	defer rb.mu.RUnlock()
 	return slices.Clone(rb.senders)
+}
+
+func pushRecent(recent []string, body string) []string {
+	recent = append(recent, body)
+	if len(recent) > contextSize {
+		recent = recent[len(recent)-contextSize:]
+	}
+	return recent
+}
+
+// Observe records that someone spoke in a room, and keeps the message as the
+// room's latest context for timed posts, whether or not it is learned.
+func (b *Brain) Observe(roomID id.RoomID, body string) {
+	rb, ok := b.rooms[roomID]
+	if !ok {
+		return
+	}
+	clean := markov.Clean(body)
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	rb.heard = true
+	if clean != "" {
+		rb.recent = pushRecent(rb.recent, clean)
+	}
+}
+
+// Spoke records that the bot sent a message to a room.
+func (b *Brain) Spoke(roomID id.RoomID) {
+	if rb, ok := b.rooms[roomID]; ok {
+		rb.mu.Lock()
+		rb.heard = false
+		rb.mu.Unlock()
+	}
+}
+
+// Heard reports whether someone has spoken in a room since the bot's last
+// message there (or since startup).
+func (b *Brain) Heard(roomID id.RoomID) bool {
+	rb, ok := b.rooms[roomID]
+	if !ok {
+		return false
+	}
+	rb.mu.RLock()
+	defer rb.mu.RUnlock()
+	return rb.heard
+}
+
+// Post generates an unprompted message for one room, taking its topic from
+// the room's most recent messages. It returns "" if there is nothing to say.
+func (b *Brain) Post(ctx context.Context, roomID id.RoomID) string {
+	rb, ok := b.rooms[roomID]
+	if !ok {
+		return ""
+	}
+	rb.mu.RLock()
+	prompt := strings.Join(rb.recent, " ")
+	rb.mu.RUnlock()
+	return b.Reply(ctx, roomID, prompt, "")
 }
 
 // Settings returns a room's settings, and false if the room isn't allowed.

@@ -13,7 +13,10 @@ It's written in Go with [mautrix-go](https://github.com/mautrix/go) and supports
 
   It **just talks** in the room (a plain message that mentions nobody) when:
   - a configured keyword appears
-  - a random draw against `reply_chance` hits
+  - a random draw against `reply_chance` hits, or, in rooms with `post_interval` set, the timer fires (see below)
+
+  With `reply: false` on a room, the bot answers mentions and replies with a regular message too.
+- **Timed posting.** With `post_interval: <seconds>` on a room, the random `reply_chance` trigger is replaced by a timer: the bot says something every `post_interval` seconds, shifted by up to `post_jitter` seconds either way (default: a fifth of the interval), with its topic taken from the room's last few messages. A round is skipped when nobody has spoken since the bot's last message (or since startup), so it never talks to itself in a quiet room. Mentions, replies and keywords still trigger answers as usual.
 - **Mentions become placeholders.** When someone is mentioned (a pill in `formatted_body`, or a raw MXID), the mention is stored as a placeholder. When the bot speaks, each placeholder is filled with the display name of someone currently in the same room: a recent sender, or the person who triggered the reply. Names are plain text and never go into `m.mentions`, so nobody gets pinged. Mentions of the bot itself are removed.
 - **Reactions.** The bot learns which reactions people put on which words, per room, and reacts to new messages with the best match. See [Reactions](#reactions).
 - **Redactions are honoured.** When a learned message is redacted, it is deleted and the room's chain is rebuilt without it. When a reaction is redacted, it is unlearned.

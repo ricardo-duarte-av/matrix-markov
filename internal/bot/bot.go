@@ -81,6 +81,11 @@ func (b *Bot) Run(ctx context.Context) error {
 		b.log.Info().Stringer("room_id", roomID).Int("messages", msgs).Int("prefixes", prefixes).Msg("Loaded room chain")
 	}
 	b.joinRooms(ctx, rooms)
+	for roomID, s := range rooms {
+		if s.Respond && s.PostInterval > 0 {
+			go b.postLoop(ctx, roomID, s)
+		}
+	}
 
 	syncer := b.cli.Syncer.(*mautrix.DefaultSyncer)
 	// Note: not cli.DontProcessOldEvents. It skips whole sync responses,
@@ -275,8 +280,13 @@ func (b *Bot) handleMessage(ctx context.Context, evt *event.Event) {
 	}
 	msg.RemoveReplyFallback()
 
-	reason := decideTrigger(b.me, msg, b.sent, settings.Keywords, settings.ReplyChance, rand.Float64())
+	chance := settings.ReplyChance
+	if settings.PostInterval > 0 {
+		chance = 0 // the room talks on a timer instead (see postLoop)
+	}
+	reason := decideTrigger(b.me, msg, b.sent, settings.Keywords, chance, rand.Float64())
 	body := b.me.learnableBody(msg)
+	b.brain.Observe(evt.RoomID, body)
 
 	// Message text is never logged above debug level: it may come from an
 	// encrypted room.
@@ -327,10 +337,11 @@ func (b *Bot) reply(ctx context.Context, evt *event.Event, body string, reason t
 		return false
 	}
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: text}
-	if reason.addressed() {
+	settings, _ := b.brain.Settings(evt.RoomID)
+	if reason.addressed() && settings.Reply {
 		content.SetReply(evt) // mentions only the person replied to
 	} else {
-		content.Mentions = &event.Mentions{} // keyword/random: just talk, mention nobody
+		content.Mentions = &event.Mentions{} // just talk, mention nobody
 	}
 	resp, err := b.cli.SendMessageEvent(ctx, evt.RoomID, event.EventMessage, content)
 	if err != nil {
@@ -338,9 +349,54 @@ func (b *Bot) reply(ctx context.Context, evt *event.Event, body string, reason t
 		return false
 	}
 	b.sent.add(resp.EventID)
-	log.Info().Str("reason", string(reason)).Int("words", len(strings.Fields(text))).Stringer("reply_id", resp.EventID).Msg("Sent reply")
+	b.brain.Spoke(evt.RoomID)
+	log.Info().Str("reason", string(reason)).Bool("as_reply", content.RelatesTo != nil).Int("words", len(strings.Fields(text))).Stringer("reply_id", resp.EventID).Msg("Sent reply")
 	log.Debug().Str("text", text).Msg("Reply text")
 	return true
+}
+
+// postLoop sends an unprompted message to one room every post_interval,
+// give or take post_jitter, until ctx is cancelled.
+func (b *Bot) postLoop(ctx context.Context, roomID id.RoomID, s config.RoomSettings) {
+	log := b.log.With().Stringer("room_id", roomID).Logger()
+	log.Info().Dur("interval", s.PostInterval).Dur("jitter", s.PostJitter).Msg("Timed posting enabled")
+	for {
+		t := time.NewTimer(postDelay(s.PostInterval, s.PostJitter, rand.Float64()))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		if !b.brain.Heard(roomID) {
+			log.Debug().Msg("Timed post skipped: nobody has spoken since the bot's last message")
+			continue
+		}
+		text := b.brain.Post(ctx, roomID)
+		if text == "" {
+			log.Info().Msg("Timed post skipped: the room corpus has nothing to say yet")
+			continue
+		}
+		content := &event.MessageEventContent{MsgType: event.MsgText, Body: text, Mentions: &event.Mentions{}}
+		resp, err := b.cli.SendMessageEvent(ctx, roomID, event.EventMessage, content)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Error().Err(err).Msg("Failed to send timed post")
+			}
+			continue
+		}
+		b.sent.add(resp.EventID)
+		b.brain.Spoke(roomID)
+		log.Info().Int("words", len(strings.Fields(text))).Stringer("event_id", resp.EventID).Msg("Sent timed post")
+		log.Debug().Str("text", text).Msg("Timed post text")
+	}
+}
+
+// postDelay returns interval shifted by up to jitter either way (roll is
+// uniform in [0,1)), and never less than a second.
+func postDelay(interval, jitter time.Duration, roll float64) time.Duration {
+	d := interval + time.Duration((2*roll-1)*float64(jitter))
+	return max(d, time.Second)
 }
 
 func (b *Bot) handleReaction(ctx context.Context, evt *event.Event) {

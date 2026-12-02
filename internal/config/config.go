@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -40,6 +41,14 @@ type Markov struct {
 	// least ReactThreshold (0..1).
 	ReactChance    float64 `yaml:"react_chance"`
 	ReactThreshold float64 `yaml:"react_threshold"`
+	// PostInterval, in seconds, makes the bot talk on a timer instead of by
+	// reply_chance (0 = off). PostJitter (seconds) randomises each wait by
+	// up to that much either way; unset means a fifth of the interval.
+	PostInterval float64  `yaml:"post_interval"`
+	PostJitter   *float64 `yaml:"post_jitter"`
+	// Reply false makes the bot answer mentions and replies with a regular
+	// message instead of a Matrix reply.
+	Reply bool `yaml:"reply"`
 }
 
 // Room is one allowed room. Pointer fields are optional overrides of Markov.
@@ -58,6 +67,10 @@ type Room struct {
 
 	ReactChance    *float64 `yaml:"react_chance"`
 	ReactThreshold *float64 `yaml:"react_threshold"`
+
+	PostInterval *float64 `yaml:"post_interval"`
+	PostJitter   *float64 `yaml:"post_jitter"`
+	Reply        *bool    `yaml:"reply"`
 }
 
 // RoomSettings is the fully-resolved configuration for one room.
@@ -77,6 +90,12 @@ type RoomSettings struct {
 
 	ReactChance    float64
 	ReactThreshold float64
+
+	// PostInterval > 0 replaces the random reply_chance trigger with a
+	// message every PostInterval ± PostJitter.
+	PostInterval time.Duration
+	PostJitter   time.Duration
+	Reply        bool
 }
 
 func Load(path string) (*Config, error) {
@@ -99,6 +118,8 @@ func Load(path string) (*Config, error) {
 
 			ReactChance:    0.1,
 			ReactThreshold: 0.35,
+
+			Reply: true,
 		},
 	}
 	if err = yaml.Unmarshal(raw, cfg); err != nil {
@@ -177,6 +198,12 @@ func (c *Config) Validate() error {
 		if s.ReactThreshold < 0 || s.ReactThreshold > 1 {
 			errs = append(errs, fmt.Errorf("room %s: react_threshold must be between 0 and 1", r.ID))
 		}
+		if s.PostInterval < 0 {
+			errs = append(errs, fmt.Errorf("room %s: post_interval must be >= 0", r.ID))
+		}
+		if s.PostJitter < 0 || (s.PostInterval > 0 && s.PostJitter >= s.PostInterval) {
+			errs = append(errs, fmt.Errorf("room %s: post_jitter must be >= 0 and less than post_interval", r.ID))
+		}
 		if s.SeedFile != "" {
 			if _, err := os.Stat(s.SeedFile); err != nil {
 				errs = append(errs, fmt.Errorf("room %s: seed_file: %w", r.ID, err))
@@ -204,6 +231,24 @@ func (c *Config) RoomSettings(r Room) RoomSettings {
 
 		ReactChance:    c.Markov.ReactChance,
 		ReactThreshold: c.Markov.ReactThreshold,
+
+		Reply: c.Markov.Reply,
+	}
+	interval, jitter := c.Markov.PostInterval, c.Markov.PostJitter
+	if r.PostInterval != nil {
+		interval = *r.PostInterval
+	}
+	if r.PostJitter != nil {
+		jitter = r.PostJitter
+	}
+	s.PostInterval = seconds(interval)
+	if jitter != nil {
+		s.PostJitter = seconds(*jitter)
+	} else {
+		s.PostJitter = s.PostInterval / 5
+	}
+	if r.Reply != nil {
+		s.Reply = *r.Reply
 	}
 	if r.SeedFile != nil {
 		s.SeedFile = *r.SeedFile
@@ -233,4 +278,8 @@ func (c *Config) RoomSettings(r Room) RoomSettings {
 		s.ReactThreshold = *r.ReactThreshold
 	}
 	return s
+}
+
+func seconds(f float64) time.Duration {
+	return time.Duration(f * float64(time.Second))
 }

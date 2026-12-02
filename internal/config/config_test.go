@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, dir, name, body string) string {
@@ -37,6 +38,11 @@ rooms:
     react_chance: 1
     min_learn_words: 4
     respond: false
+    post_interval: 3600
+    post_jitter: 60
+    reply: false
+  - id: "!c:example.org"
+    post_interval: 100
 `)
 	cfg, err := Load(p)
 	if err != nil {
@@ -59,6 +65,15 @@ rooms:
 	if b.Order != 3 || b.ReplyChance != 0.5 || b.Learn || len(b.Keywords) != 0 || b.SeedFile != filepath.Join(dir, "seed.txt") {
 		t.Fatalf("room b overrides wrong: %+v", b)
 	}
+	if a.PostInterval != 0 || !a.Reply || b.Reply {
+		t.Fatalf("post/reply defaults wrong: a=%+v b=%+v", a, b)
+	}
+	if b.PostInterval != time.Hour || b.PostJitter != time.Minute {
+		t.Fatalf("post timing wrong: %v ± %v", b.PostInterval, b.PostJitter)
+	}
+	if c := cfg.RoomSettings(cfg.Rooms[2]); c.PostInterval != 100*time.Second || c.PostJitter != 20*time.Second {
+		t.Fatalf("default jitter wrong: %v ± %v", c.PostInterval, c.PostJitter)
+	}
 	if cfg.DataDir != filepath.Join(dir, "data") {
 		t.Fatalf("data_dir not resolved relative to config: %s", cfg.DataDir)
 	}
@@ -74,13 +89,15 @@ rooms:
     reply_chance: 2
     react_threshold: -1
     min_learn_words: 0
+    post_interval: 10
+    post_jitter: 10
     seed_file: missing.txt
 `)
 	_, err := Load(p)
 	if err == nil {
 		t.Fatal("expected validation error")
 	}
-	for _, want := range []string{"homeserver", "username", "password", "pickle_key", "rooms[0].id", "order", "reply_chance", "react_threshold", "min_learn_words", "seed_file"} {
+	for _, want := range []string{"homeserver", "username", "password", "pickle_key", "rooms[0].id", "order", "reply_chance", "react_threshold", "min_learn_words", "post_jitter", "seed_file"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %q: %v", want, err)
 		}
